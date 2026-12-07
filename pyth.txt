@@ -1,0 +1,353 @@
+import json
+import os
+import re
+from datetime import datetime
+from difflib import SequenceMatcher
+
+
+class Item:
+
+    def __init__(self, item_id, category, colour,
+                 description, location, date_time):
+
+        self.item_id = item_id
+        self.category = category.lower().strip()
+        self.colour = colour.lower().strip()
+        self.description = description.lower().strip()
+        self.location = location.lower().strip()
+        self.date_time = date_time
+
+    def to_dict(self):
+        return {
+            "id": self.item_id,
+            "category": self.category,
+            "colour": self.colour,
+            "description": self.description,
+            "location": self.location,
+            "date_time": self.date_time
+        }
+
+
+class LostFoundSystem:
+
+    def __init__(self):
+        self.lost_items = []
+        self.found_items = []
+
+        self.load_data()
+
+    def load_data(self):
+
+        if os.path.exists("lost_found.json"):
+
+            try:
+                with open("lost_found.json", "r") as file:
+                    data = json.load(file)
+
+                self.lost_items = [
+                    Item(**{
+                        "item_id": x["id"],
+                        "category": x["category"],
+                        "colour": x["colour"],
+                        "description": x["description"],
+                        "location": x["location"],
+                        "date_time": x["date_time"]
+                    })
+                    for x in data.get("lost", [])
+                ]
+
+                self.found_items = [
+                    Item(
+                        x["id"], x["category"], x["colour"],
+                        x["description"], x["location"],
+                        x["date_time"]
+                    )
+                    for x in data.get("found", [])
+                ]
+
+            except (json.JSONDecodeError, KeyError, TypeError):
+                print("Warning: Invalid JSON data. Starting fresh.")
+
+    def save_data(self):
+
+        data = {
+            "lost": [x.to_dict() for x in self.lost_items],
+            "found": [x.to_dict() for x in self.found_items]
+        }
+
+        with open("lost_found.json", "w") as file:
+            json.dump(data, file, indent=4)
+
+    def validate_date(self, date_time):
+
+        try:
+            datetime.strptime(date_time, "%Y-%m-%d %H:%M")
+            return True
+
+        except ValueError:
+            return False
+
+    def register_item(self, item_type):
+
+        try:
+            item_id = input("Enter Item ID: ").strip()
+
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
+                raise ValueError("Invalid ID format.")
+
+            all_items = self.lost_items + self.found_items
+
+            if any(x.item_id == item_id for x in all_items):
+                print("Duplicate ID! Registration rejected.")
+                return
+
+            category = input("Enter Category: ")
+            colour = input("Enter Colour: ")
+            description = input("Enter Description: ")
+            location = input("Enter Location (or leave blank): ")
+            date_time = input("Enter Date/Time (YYYY-MM-DD HH:MM): ")
+
+            if not category.strip() or not description.strip():
+                raise ValueError("Category and description are required.")
+
+            if not self.validate_date(date_time):
+                raise ValueError("Invalid date/time format.")
+
+            item = Item(
+                item_id, category, colour,
+                description, location, date_time
+            )
+
+            if any(
+                x.category == item.category
+                and x.colour == item.colour
+                and x.description == item.description
+                and x.location == item.location
+                and x.date_time == item.date_time
+                for x in all_items
+            ):
+                print("Duplicate report detected!")
+                return
+
+            if item_type == "lost":
+                self.lost_items.append(item)
+            else:
+                self.found_items.append(item)
+
+            self.save_data()
+            print("Item registered successfully!")
+
+        except ValueError as e:
+            print("Error:", e)
+
+    def description_similarity(self, a, b):
+
+        a = re.sub(r"[^a-z0-9 ]", "", a.lower())
+        b = re.sub(r"[^a-z0-9 ]", "", b.lower())
+
+        return SequenceMatcher(None, a, b).ratio()
+
+    def calculate_score(self, lost, found):
+
+        score = 0
+
+        if lost.category == found.category:
+            score += 30
+
+        if lost.colour and lost.colour == found.colour:
+            score += 20
+
+        similarity = self.description_similarity(
+            lost.description,
+            found.description
+        )
+
+        score += similarity * 30
+
+        if lost.location and found.location:
+            if lost.location == found.location:
+                score += 10
+
+        date1 = datetime.strptime(
+            lost.date_time, "%Y-%m-%d %H:%M"
+        )
+
+        date2 = datetime.strptime(
+            found.date_time, "%Y-%m-%d %H:%M"
+        )
+
+        days = abs((date1 - date2).total_seconds()) / 86400
+
+        if days <= 1:
+            score += 10
+        elif days <= 3:
+            score += 7
+        elif days <= 7:
+            score += 4
+
+        return round(score, 2)
+
+    def find_matches(self):
+
+        if not self.lost_items or not self.found_items:
+            print("No lost or found records available.")
+            return
+
+        for lost in self.lost_items:
+
+            matches = []
+
+            for found in self.found_items:
+
+                score = self.calculate_score(lost, found)
+
+                matches.append((score, found))
+
+            matches.sort(key=lambda x: x[0], reverse=True)
+
+            print("\n================================")
+            print("Lost Item:", lost.item_id)
+            print("Description:", lost.description)
+            print("TOP THREE POSSIBLE MATCHES")
+            print("================================")
+
+            for score, found in matches[:3]:
+
+                if score < 30:
+                    continue
+
+                print("\nFound ID:", found.item_id)
+                print("Description:", found.description)
+                print("Location:", found.location or "Unknown")
+                print("Matching Score:", score, "%")
+
+    def search_items(self):
+
+        print("\n1. Search by Category")
+        print("2. Search by Location")
+        print("3. Search by Date")
+
+        choice = input("Choose option: ")
+
+        keyword = input("Enter search value: ").lower().strip()
+
+        all_items = self.lost_items + self.found_items
+
+        if choice == "1":
+            results = [
+                x for x in all_items
+                if keyword in x.category
+            ]
+
+        elif choice == "2":
+            results = [
+                x for x in all_items
+                if keyword in x.location
+            ]
+
+        elif choice == "3":
+            results = [
+                x for x in all_items
+                if x.date_time.startswith(keyword)
+            ]
+
+        else:
+            print("Invalid choice.")
+            return
+
+        for item in results:
+            print(item.to_dict())
+
+        if not results:
+            print("No matching records found.")
+
+    def generate_summary(self):
+
+        matched = set()
+        unmatched = set()
+
+        for lost in self.lost_items:
+
+            scores = [
+                (self.calculate_score(lost, found), found)
+                for found in self.found_items
+            ]
+
+            scores.sort(key=lambda x: x[0], reverse=True)
+
+            if scores and scores[0][0] >= 30:
+                matched.add(lost.item_id)
+            else:
+                unmatched.add(lost.item_id)
+
+        print("\n========== SUMMARY ==========")
+        print("Total Lost Items:", len(self.lost_items))
+        print("Total Found Items:", len(self.found_items))
+        print("Matched Lost Items:", len(matched))
+        print("Unmatched Lost Items:", len(unmatched))
+        print("=============================")
+
+        print("Matched IDs:", matched)
+        print("Unmatched IDs:", unmatched)
+
+    def display_items(self):
+
+        print("\n--- LOST ITEMS ---")
+
+        for item in self.lost_items:
+            print(item.to_dict())
+
+        print("\n--- FOUND ITEMS ---")
+
+        for item in self.found_items:
+            print(item.to_dict())
+
+
+def main():
+
+    system = LostFoundSystem()
+
+    while True:
+
+        print("\n================================")
+        print(" SMART CAMPUS LOST AND FOUND")
+        print("================================")
+        print("1. Register Lost Item")
+        print("2. Register Found Item")
+        print("3. Find Possible Matches")
+        print("4. Search / Filter Items")
+        print("5. Generate Summary")
+        print("6. Display All Records")
+        print("7. Exit")
+
+        choice = input("Enter your choice: ")
+
+        if choice == "1":
+            system.register_item("lost")
+
+        elif choice == "2":
+            system.register_item("found")
+
+        elif choice == "3":
+            system.find_matches()
+
+        elif choice == "4":
+            system.search_items()
+
+        elif choice == "5":
+            system.generate_summary()
+
+        elif choice == "6":
+            system.display_items()
+
+        elif choice == "7":
+            system.save_data()
+            print("Data saved. Exiting system.")
+            break
+
+        else:
+            print("Invalid choice. Try again.")
+
+
+if __name__ == "__main__":
+    main()
